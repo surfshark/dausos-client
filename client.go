@@ -110,6 +110,13 @@ func (c *Client) Connect(opts *Options) (_ *TunData, err error) {
 
 	c.opts.Store(opts)
 
+	c.stopRekey()
+
+	select {
+	case <-c.session.Disconnect():
+	case <-c.ctx.Done():
+	}
+
 	secret, err := c.session.Open(c.ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("open session: %w", err)
@@ -152,7 +159,7 @@ func (c *Client) Disconnect() error {
 }
 
 // SetInterceptor installs a packet interceptor on the running device.
-// The device drops it on Disconnect and on a full reconnect that recreates the tunnel, so callers set it again after those.
+// It stays installed across Reconnect and UpdateTunnel; Disconnect removes it.
 func (c *Client) SetInterceptor(i core.Interceptor) error {
 	return c.device.SetInterceptor(i)
 }
@@ -165,7 +172,7 @@ func (c *Client) RemoveInterceptor() error {
 // Reconnect makes stale or changed user session get back up again.
 // First case is when user network change: recreate UDP connections and return all nil - meaning that no routing should be changed.
 // Second case is when user was asleep and wakes up when server already destroyed stale connection. Full reconnect and return new routing.
-// Clients that need to recreate the tunnel when changing configuration can pass forceFull to force the full reconnect path.
+// forceFull forces the full reconnect path. To replace only the tunnel, use UpdateTunnel.
 // Client should call this on specific events depending on OS: wake up from sleep, network change (network is UP)
 func (c *Client) Reconnect(opts *DynamicOptions, forceFull bool) (_ *TunData, err error) {
 	if opts == nil {
@@ -218,6 +225,37 @@ func (c *Client) Reconnect(opts *DynamicOptions, forceFull bool) (_ *TunData, er
 	return nil, c.reconnect()
 }
 
+// UpdateTunnel replaces the tunnel and keeps the session.
+// It is for platforms where a tunnel's settings cannot change once it exists:
+// TunCreateCallback is asked for a new tunnel and the running device moves onto it.
+func (c *Client) UpdateTunnel() (err error) {
+	c.operationMux.Lock()
+	defer c.operationMux.Unlock()
+
+	if c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+
+	if !c.session.Started() {
+		return errors.New("control client and/or session data never started")
+	}
+
+	opts := c.opts.Load()
+	if !opts.tunFromCallback() {
+		return errors.New("tunnel is not created by a callback")
+	}
+
+	defer func() {
+		if err != nil {
+			c.setState(StateDisconnected)
+		} else {
+			c.setState(StateConnected)
+		}
+	}()
+
+	return c.updateTun(opts, c.session.Current())
+}
+
 func (c *Client) reconnect() error {
 	c.sessionUpdateMux.Lock()
 	defer c.sessionUpdateMux.Unlock()
@@ -238,27 +276,15 @@ func (c *Client) fullReconnect(opts *Options) (*TunData, error) {
 	case <-c.ctx.Done():
 	}
 
-	c.session.Expire()
-
 	secret, err := c.session.Open(c.ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("open session: %w", err)
 	}
 
-	if opts.shouldRecreateTun() {
-		if err := c.recreateTun(opts, secret); err != nil {
-			c.session.Disconnect()
-			c.session.Expire()
+	if err := c.updateDevice(opts, secret); err != nil {
+		c.session.Disconnect()
 
-			return nil, err
-		}
-	} else {
-		if err := c.updateTun(opts, secret); err != nil {
-			c.session.Disconnect()
-			c.session.Expire()
-
-			return nil, err
-		}
+		return nil, err
 	}
 
 	session := c.session.Current()
@@ -266,24 +292,7 @@ func (c *Client) fullReconnect(opts *Options) (*TunData, error) {
 	return &session.TunData, nil
 }
 
-func (c *Client) recreateTun(opts *Options, secret []byte) error {
-	c.device.Stop()
-
-	session := c.session.Current()
-
-	tunHandle, err := NewTunnelHandle(opts.TunnelOptions, session.TunData)
-	if err != nil {
-		return err
-	}
-
-	if err := c.device.Start(opts, session, tunHandle, secret); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (c *Client) updateTun(opts *Options, secret []byte) error {
+func (c *Client) updateDevice(opts *Options, secret []byte) error {
 	session := c.session.Current()
 
 	if err := c.device.UpdateEncryption(opts.EncryptionAlgorithm, secret); err != nil {
@@ -295,6 +304,23 @@ func (c *Client) updateTun(opts *Options, secret []byte) error {
 		Ports:      session.ServerPorts,
 	}); err != nil {
 		return fmt.Errorf("update conn: %w", err)
+	}
+
+	if !opts.tunFromCallback() {
+		return nil
+	}
+
+	return c.updateTun(opts, session)
+}
+
+func (c *Client) updateTun(opts *Options, session *Session) error {
+	tunHandle, err := NewTunnelHandle(opts.TunnelOptions, session.TunData)
+	if err != nil {
+		return err
+	}
+
+	if err := c.device.UpdateTun(opts, session, tunHandle); err != nil {
+		return fmt.Errorf("update tun: %w", err)
 	}
 
 	return nil

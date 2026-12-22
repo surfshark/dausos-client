@@ -87,6 +87,8 @@ func (s *sessionManager) Open(ctx context.Context, opts *Options) ([]byte, error
 }
 
 func (s *sessionManager) Disconnect() <-chan struct{} {
+	s.Expire()
+
 	done := make(chan struct{})
 
 	client, session, ok := s.snapshot()
@@ -196,8 +198,8 @@ func (s *sessionManager) AvailableTransport() control.Transport {
 func (s *sessionManager) Expire() {
 	now := time.Now().Unix()
 
-	s.nextRekeyTime.Store(now)
 	s.rekeyDeadline.Store(now)
+	s.nextRekeyTime.Store(now)
 }
 
 func (s *sessionManager) startEncryptedSession(

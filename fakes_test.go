@@ -284,12 +284,14 @@ type deviceCall struct {
 	name string
 	conn core.DeviceDynamicConnConfig // UpdateConn
 	enc  core.DeviceEncryptionConfig  // UpdateEncryption
+	tun  core.DeviceTUNConfig         // UpdateTun
 }
 
 // fakeDevice is a core.Device that records what the client asks of it.
 type fakeDevice struct {
 	updateConnErr       error
 	updateEncryptionErr error
+	updateTunErr        error
 
 	mux   sync.Mutex
 	calls []deviceCall
@@ -333,6 +335,12 @@ func (d *fakeDevice) UpdateEncryption(c *core.DeviceEncryptionConfig) error {
 	d.record(call)
 
 	return d.updateEncryptionErr
+}
+
+func (d *fakeDevice) UpdateTun(c *core.DeviceTUNConfig) error {
+	d.record(deviceCall{name: "UpdateTun", tun: *c})
+
+	return d.updateTunErr
 }
 
 func (d *fakeDevice) SetInterceptor(core.Interceptor) error { return errors.New("not supported") }

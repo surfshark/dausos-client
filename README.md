@@ -20,12 +20,13 @@ Requires Go 1.27.4 or newer.
 | Create and connect | `c := vpn.NewClient(); td, err := c.Connect(&vpn.Options{...})` |
 | Bring up the tunnel | Use `td.InternalAddress`, `td.ServerAddress`, `td.TunMTU`; on Windows the driver is configured for you |
 | Network change | `c.Reconnect(&vpn.DynamicOptions{...}, false)` |
+| Tunnel settings change where the tunnel must be recreated (Android, iOS) | `c.UpdateTunnel()`; the session, its keys and its sockets are kept |
 | Observe | `event.SetHook(func(code event.Code, data string) {...})`; `c.State()`, `c.Stats()` |
 | End | `c.Disconnect()` |
 
 `Options` holds the server hostname and IP address, credentials, the shared label, the AEAD, stream and worker counts, the keepalive interval (`KeepaliveSeconds`; 0 sends keepalives at start and on reconnect only), the tunnel handle or creation callback, and the socket-protection callback that keeps the control and tunnel sockets outside the tunnel. Rekeying runs on the interval the server returns; `event.SessionExpiredNeedReconnect` means the session is gone and a full reconnect is needed.
 
-A descriptor given as `TunFd` or returned by `TunCreateCallback` is duplicated and stays the caller's to close. When the callback runs again on a full reconnect, close the one it returned before.
+A descriptor given as `TunFd` or returned by `TunCreateCallback` is duplicated and stays the caller's to close. When the callback runs again, on a full reconnect or on `UpdateTunnel`, close the one it returned before once the call has returned.
 
 | Package | Purpose |
 | --- | --- |

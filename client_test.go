@@ -345,6 +345,125 @@ func TestReconnectLight(t *testing.T) {
 	})
 }
 
+// A change of tunnel settings gets a new tunnel from the callback and moves
+// the device onto it. The session is not touched: no handshake, no rekey, no
+// new sockets, and the state stays connected.
+func TestUpdateTunnel(t *testing.T) {
+	fc := newFakeControl(testResponse("session-1", 7001))
+	dev := &fakeDevice{}
+	c := newTestClient(t, fc, dev)
+
+	var (
+		asked []TunData
+		fd    = 7
+	)
+
+	opts := testOptions()
+	opts.TunnelOptions = TunnelOptions{TunCreateCallback: func(td TunData) int {
+		asked = append(asked, td)
+
+		return fd
+	}}
+	c.opts.Store(opts)
+
+	if err := c.UpdateTunnel(); err != nil {
+		t.Fatalf("UpdateTunnel: %v", err)
+	}
+
+	if len(asked) != 1 || asked[0].InternalAddress != "10.0.0.2/31" || asked[0].TunMTU != 1400 {
+		t.Fatalf("callback got %+v, want the tunnel data of the running session", asked)
+	}
+
+	calls := dev.recorded()
+	if len(calls) != 1 || calls[0].name != "UpdateTun" {
+		t.Fatalf("device calls %v, want one UpdateTun", dev.names())
+	}
+
+	// The device gets the tunnel config it was started with, on the new handle.
+	tun := calls[0].tun
+	if tun.TunHandle == nil || tun.AddrCIDR != "10.0.0.2/31" || tun.MTU != 1400 || tun.Count != OptionsDefaultStreamCount {
+		t.Fatalf("UpdateTun got %+v, want the session's address and MTU on a new handle", tun)
+	}
+
+	if fc.connectCount() != 0 || fc.rekeyCount() != 0 {
+		t.Fatal("a tunnel update talked to the control plane")
+	}
+
+	if c.session.Current().CurrentSessionID != "session-1" || c.State() != StateConnected {
+		t.Fatalf("session %q in state %d, want the same session, connected",
+			c.session.Current().CurrentSessionID, c.State())
+	}
+
+	t.Run("callback fails", func(t *testing.T) {
+		fd = -1
+		defer func() { fd = 7 }()
+
+		if err := c.UpdateTunnel(); err == nil {
+			t.Fatal("a callback that returned no descriptor was accepted")
+		}
+
+		if len(dev.recorded()) != 1 {
+			t.Fatalf("device calls %v, want none after a failed callback", dev.names())
+		}
+
+		if c.State() != StateDisconnected {
+			t.Fatalf("state %d, want disconnected", c.State())
+		}
+	})
+
+	t.Run("device fails", func(t *testing.T) {
+		dev.updateTunErr = errors.New("dup tun fd: bad file descriptor")
+		defer func() { dev.updateTunErr = nil }()
+
+		if err := c.UpdateTunnel(); !errors.Is(err, dev.updateTunErr) {
+			t.Fatalf("UpdateTunnel returned %v, want %v", err, dev.updateTunErr)
+		}
+
+		// The same as a failed light reconnect: the caller reconnects.
+		if c.State() != StateDisconnected {
+			t.Fatalf("state %d, want disconnected", c.State())
+		}
+	})
+
+	t.Run("succeeds again", func(t *testing.T) {
+		if err := c.UpdateTunnel(); err != nil {
+			t.Fatalf("UpdateTunnel: %v", err)
+		}
+
+		if c.State() != StateConnected {
+			t.Fatalf("state %d, want connected", c.State())
+		}
+	})
+
+	t.Run("caller owns the descriptor", func(t *testing.T) {
+		c.opts.Store(testOptions())
+		defer c.opts.Store(opts)
+
+		before := len(dev.recorded())
+
+		if err := c.UpdateTunnel(); err == nil {
+			t.Fatal("a tunnel given as a descriptor was replaced without a callback to make one")
+		}
+
+		if len(dev.recorded()) != before {
+			t.Fatalf("device calls %v, want none", dev.names())
+		}
+
+		// Refused before anything was tried, so the state is not touched.
+		if c.State() != StateConnected {
+			t.Fatalf("state %d, want connected", c.State())
+		}
+	})
+
+	t.Run("after disconnect", func(t *testing.T) {
+		_ = c.Disconnect()
+
+		if err := c.UpdateTunnel(); err == nil {
+			t.Fatal("a disconnected client updated its tunnel")
+		}
+	})
+}
+
 // A new server means a new session: the old one is closed, a new one opened
 // on the new address, and the device gets the new key and the new ports.
 func TestReconnectFull(t *testing.T) {
@@ -412,6 +531,59 @@ func TestReconnectFull(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("tunnel from a callback", func(t *testing.T) {
+		oldControl := newFakeControl(testResponse("session-1", 7001))
+		newControl := newFakeControl(testResponse("session-2", 8001))
+		newControl.response.InternalAddress = "10.0.0.8/31"
+		useTransports(t, &fakeTransport{name: "fake:1", client: newControl})
+
+		dev := &fakeDevice{}
+		c := newTestClient(t, oldControl, dev)
+
+		var (
+			asked []TunData
+			fd    = 7
+		)
+
+		opts := testOptions()
+		opts.TunnelOptions = TunnelOptions{TunCreateCallback: func(td TunData) int {
+			asked = append(asked, td)
+
+			return fd
+		}}
+		c.opts.Store(opts)
+
+		if _, err := c.Reconnect(&DynamicOptions{}, true); err != nil {
+			t.Fatalf("Reconnect: %v", err)
+		}
+
+		if len(asked) != 1 || asked[0].InternalAddress != "10.0.0.8/31" {
+			t.Fatalf("callback got %+v, want the new session's tunnel data", asked)
+		}
+
+		if !slices.Equal(dev.names(), []string{"UpdateEncryption", "UpdateConn", "UpdateTun"}) {
+			t.Fatalf("device calls %v, want UpdateEncryption, UpdateConn, UpdateTun", dev.names())
+		}
+
+		if tun := dev.recorded()[2].tun; tun.TunHandle == nil || tun.AddrCIDR != "10.0.0.8/31" {
+			t.Fatalf("UpdateTun got %+v, want the new address on a new handle", tun)
+		}
+
+		fd = -1
+
+		if _, err := c.Reconnect(&DynamicOptions{}, true); err == nil {
+			t.Fatal("Reconnect succeeded without a tunnel")
+		}
+
+		if names := dev.names(); len(names) != 5 || slices.Contains(names, "Stop") {
+			t.Fatalf("device calls %v, want the device updated and left running", names)
+		}
+
+		if c.State() != StateDisconnected || !c.rekeyExpired() {
+			t.Fatalf("state %d, expired %v; want disconnected and expired", c.State(), c.rekeyExpired())
+		}
+	})
 
 	t.Run("new session cannot be opened", func(t *testing.T) {
 		newControl := newFakeControl(testResponse("session-2", 8001))
@@ -529,8 +701,12 @@ func TestConnectStopsLeftoverDevice(t *testing.T) {
 	useTransports(t, &fakeTransport{name: "fake:1", client: newFakeControl(testResponse("session-2", 8001))})
 
 	dev := &fakeDevice{}
-	c := newTestClient(t, newFakeControl(testResponse("session-1", 7001)), dev)
+	oldControl := newFakeControl(testResponse("session-1", 7001))
+	c := newTestClient(t, oldControl, dev)
 	c.setState(StateDisconnected)
+
+	c.startRekey()
+	worker := c.rekey
 
 	opts := testOptions()
 	opts.TunnelOptions = TunnelOptions{TunCreateCallback: func(TunData) int {
@@ -543,6 +719,20 @@ func TestConnectStopsLeftoverDevice(t *testing.T) {
 
 	if _, err := c.Connect(opts); err == nil {
 		t.Fatal("Connect succeeded without a tunnel")
+	}
+
+	select {
+	case <-worker.done:
+	default:
+		t.Fatal("the previous rekey worker is still running")
+	}
+
+	if id := oldControl.nextDisconnect(t).SessionID; id != "session-1" {
+		t.Fatalf("disconnected session %q, want session-1", id)
+	}
+
+	if got := oldControl.closeCount(); got != 1 {
+		t.Fatalf("previous control client closed %d times, want 1", got)
 	}
 }
 

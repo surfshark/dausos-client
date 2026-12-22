@@ -1,7 +1,7 @@
 github.com/aegis-aead/go-libaegis v0.2.16 h1:J4UErI+IrgYInytT7TTjz3Odj5c+g6Cv94tJLvM7Kpw=
 github.com/aegis-aead/go-libaegis v0.2.16/go.mod h1:WKSG0pcdvpDrwDPBl9NdAIxHxpZOCqlKWH7EOnPLKHc=
-github.com/surfshark/dausos-core v1.1.0 h1:JvalWbV7jz7UgyOgrKtlTttoy8j5EHnsxP3vdjaLGxo=
-github.com/surfshark/dausos-core v1.1.0/go.mod h1:ThS5K+9MbwAAv/ZMtvIcPcKsA/pVpyMa8m5D0JcxW1c=
+github.com/surfshark/dausos-core v1.1.1 h1:hEZs7cEcypEop0PIwBIG0HojijBv93l0l1gdjjkaATk=
+github.com/surfshark/dausos-core v1.1.1/go.mod h1:ThS5K+9MbwAAv/ZMtvIcPcKsA/pVpyMa8m5D0JcxW1c=
 github.com/surfshark/dausos-crypto v1.1.0 h1:RZxSCl6Mg5YbrFIZLhLmaK5HXXAWjIU6ANNDkThCMgQ=
 github.com/surfshark/dausos-crypto v1.1.0/go.mod h1:vXDGSTdpTbwdrXYhL08iKIM42wTQ9zZlkLqhAIyQGrE=
 golang.org/x/crypto v0.59.0 h1:xS2jhqYbzNrpvkWP2YTDf4TJwBy3ykR03i8vFDxEc7c=

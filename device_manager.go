@@ -111,6 +111,24 @@ func (d *deviceManager) UpdateEncryption(algorithm encryption.Algorithm, secret 
 	})
 }
 
+func (d *deviceManager) UpdateTun(opts *Options, session *Session, tunHandle core.TunHandle) error {
+	d.mux.Lock()
+	defer d.mux.Unlock()
+
+	if d.device == nil {
+		return errors.New("device is not initialized")
+	}
+
+	return d.device.UpdateTun(&core.DeviceTUNConfig{
+		Count:       opts.getStreamCount(),
+		MTU:         session.TunMTU,
+		AddrCIDR:    session.InternalAddress,
+		ReadCSize:   DeviceTUNReadCSize,
+		ReaderCount: opts.getTunReaderCount(),
+		TunHandle:   tunHandle,
+	})
+}
+
 func (d *deviceManager) SetInterceptor(i core.Interceptor) error {
 	d.mux.Lock()
 	defer d.mux.Unlock()
