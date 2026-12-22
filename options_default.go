@@ -52,6 +52,6 @@ func (o *TunnelOptions) getTUNName() string {
 	return OptionsDefaultTUNName
 }
 
-func (o *TunnelOptions) shouldRecreateTun() bool {
+func (o *TunnelOptions) tunFromCallback() bool {
 	return o.TunCreateCallback != nil
 }

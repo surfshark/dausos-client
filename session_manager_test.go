@@ -523,6 +523,10 @@ func TestSessionDisconnect(t *testing.T) {
 
 	done := s.Disconnect()
 
+	if now := time.Now().Unix(); s.NextRekeyTime() > now || s.RekeyDeadline() > now {
+		t.Fatal("a disconnected session is not expired")
+	}
+
 	msg := fc.nextDisconnect(t)
 	if msg.SessionID != "session-1" || msg.Username != "user" {
 		t.Fatalf("disconnect message identifies %q %q", msg.SessionID, msg.Username)
