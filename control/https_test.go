@@ -14,10 +14,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	stdlog "log"
 	"math/big"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,12 +165,12 @@ func TestHTTPSTLSConfig(t *testing.T) {
 		t.Error("certificate verification is off")
 	}
 
-	if !slices.Equal(cfg.NextProtos, []string{"http/1.1", "custom"}) {
-		t.Errorf("ALPN %v", cfg.NextProtos)
+	if !slices.Equal(cfg.NextProtos, []string{"custom"}) {
+		t.Errorf("ALPN %v, want only the configured protocols", cfg.NextProtos)
 	}
 
-	if got := (&HTTPSTransport{}).tlsConfig("vpn.example.com", roots).NextProtos; !slices.Equal(got, []string{"http/1.1"}) {
-		t.Errorf("default ALPN %v", got)
+	if got := (&HTTPSTransport{}).tlsConfig("vpn.example.com", roots).NextProtos; len(got) != 0 {
+		t.Errorf("default ALPN %v, want none", got)
 	}
 
 	// A chain that verified against the pool is still refused if any
@@ -229,4 +232,102 @@ func TestHTTPSRekeySessionLost(t *testing.T) {
 			t.Fatalf("Connect returned %v", err)
 		}
 	})
+}
+
+// The client offers exactly the configured ALPN list, none by default, and
+// the requests work whatever it offers, as long as the server accepts it.
+func TestHTTPSClientALPN(t *testing.T) {
+	t.Parallel()
+
+	kit := &pqsTestKit{t: t}
+	root, rootKey := kit.root("test root", 0x01)
+	intermediateKey := kit.mldsa87Key(0x02)
+	intermediate := kit.cert(kit.caTemplate("test intermediate"), root, intermediateKey.PublicKey(), rootKey)
+	leafKey := kit.mldsa87Key(0x03)
+	leaf := kit.cert(kit.leafTemplate("vpn.example.com"), intermediate, leafKey.PublicKey(), intermediateKey)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+
+	// An HTTP/1.1-only server, like dausos-server, that records what each
+	// ClientHello offered.
+	var (
+		mu      sync.Mutex
+		offered [][]string
+	)
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.SecP384r1MLKEM1024},
+		Certificates:     []tls.Certificate{{Certificate: [][]byte{leaf.Raw, intermediate.Raw}, PrivateKey: leafKey}},
+		NextProtos:       []string{"http/1.1"},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			mu.Lock()
+			offered = append(offered, hello.SupportedProtos)
+			mu.Unlock()
+
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	server := &http.Server{
+		Handler:           http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		ReadHeaderTimeout: 5 * time.Second,
+		ErrorLog:          stdlog.New(io.Discard, "", 0),
+	}
+
+	go server.Serve(ln)                  //nolint:errcheck
+	t.Cleanup(func() { server.Close() }) //nolint:errcheck
+
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	for _, tc := range []struct {
+		name string
+		alpn []string
+		ok   bool
+	}{
+		{"none", nil, true},
+		{"empty", []string{}, true},
+		{"browser-like", []string{"h2", "http/1.1"}, true},
+		// The server does not offer it, so it refuses the handshake.
+		{"only a protocol the server does not offer", []string{"custom"}, false},
+	} {
+		mu.Lock()
+		offered = nil
+		mu.Unlock()
+
+		client, err := (&HTTPSTransport{Port: port, ALPN: tc.alpn}).newClient(
+			&Config{Hostname: "vpn.example.com", Address: "127.0.0.1", Timeout: 5 * time.Second}, roots)
+		if err != nil {
+			t.Fatalf("%s: newClient: %v", tc.name, err)
+		}
+
+		err = client.Check(context.Background())
+		client.Close() //nolint:errcheck
+
+		if tc.ok != (err == nil) {
+			t.Errorf("%s: Check returned %v", tc.name, err)
+		}
+
+		mu.Lock()
+		if len(offered) != 1 || !slices.Equal(offered[0], tc.alpn) {
+			t.Errorf("%s: ClientHellos offered %q, want one offering %q", tc.name, offered, tc.alpn)
+		}
+		mu.Unlock()
+	}
+}
+
+func TestHTTPSClientRejectsInvalidALPN(t *testing.T) {
+	t.Parallel()
+
+	for _, proto := range []string{"", strings.Repeat("x", 256)} {
+		_, err := (&HTTPSTransport{ALPN: []string{"http/1.1", proto}}).newClient(
+			&Config{Hostname: "vpn.example.com", Address: "192.0.2.1"}, x509.NewCertPool())
+		if err == nil {
+			t.Errorf("a %d-byte ALPN protocol was accepted", len(proto))
+		}
+	}
 }

@@ -31,7 +31,7 @@ A descriptor given as `TunFd` or returned by `TunCreateCallback` is duplicated a
 | Package | Purpose |
 | --- | --- |
 | `vpn` (root) | `Client`, `Options`, state machine, rekey worker |
-| `control` | HTTPS transport: TLS 1.3, `SecP384r1MLKEM1024` only, ML-DSA-87 chain check, the trusted root registry |
+| `control` | HTTPS transport: TLS 1.3, `SecP384r1MLKEM1024` only, ML-DSA-87 chain check, the trusted root registry; ALPN only as configured (`HTTPSTransport.ALPN`, none by default) |
 | `event` | Event codes and the process-wide hook |
 | `mtuprobe` | Optional ICMP path-MTU probe for `link_mtu` |
 

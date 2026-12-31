@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"syscall"
 	"time"
 
@@ -34,7 +35,12 @@ const (
 // HTTPSTransport speaks the control plane over HTTPS. The server must
 // authenticate the TLS handshake with an ML-DSA-87 certificate chain that
 // ends at control.PQSRoot; NewClient fails until that root is set. Port 0
-// means 443. A nil ALPN list adds nothing after "http/1.1".
+// means 443.
+//
+// ALPN is offered in the TLS handshake exactly as given, in that order. An
+// empty list sends no ALPN extension at all. The requests are HTTP/1.1
+// whatever protocol the server selects, so do not offer "h2" to a server
+// that might select it.
 type HTTPSTransport struct {
 	Port int
 	ALPN []string
@@ -48,6 +54,16 @@ func (t *HTTPSTransport) NewClient(cfg *Config) (Client, error) {
 	roots, err := PQSRoot.pool()
 	if err != nil {
 		return nil, err
+	}
+
+	return t.newClient(cfg, roots)
+}
+
+func (t *HTTPSTransport) newClient(cfg *Config, roots *x509.CertPool) (Client, error) {
+	for _, proto := range t.ALPN {
+		if len(proto) == 0 || len(proto) > 255 {
+			return nil, fmt.Errorf("ALPN protocol %q must be 1 to 255 bytes long", proto)
+		}
 	}
 
 	transport := &http.Transport{
@@ -91,7 +107,7 @@ func (t *HTTPSTransport) tlsConfig(hostname string, roots *x509.CertPool) *tls.C
 		RootCAs:          roots,
 		MinVersion:       tls.VersionTLS13,
 		CurvePreferences: []tls.CurveID{tls.SecP384r1MLKEM1024},
-		NextProtos:       append([]string{"http/1.1"}, t.ALPN...),
+		NextProtos:       slices.Clone(t.ALPN),
 		VerifyPeerCertificate: func(_ [][]byte, chains [][]*x509.Certificate) error {
 			for _, chain := range chains {
 				for _, cert := range chain {
